@@ -1,107 +1,75 @@
-import { google, drive_v3 } from "googleapis";
-
-const SCOPES = ["https://www.googleapis.com/auth/drive.readonly"];
+const APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL;
 
 export const DEFAULT_FOLDER_ID = process.env.DRIVE_FOLDER_ID;
-
-const FILE_FIELDS =
-  "nextPageToken, files(id, name, mimeType, size, modifiedTime, createdTime, webViewLink, parents, description)";
 
 export interface FileEntry {
   id: string;
   name: string;
   mimeType: string;
-  size?: string;
+  size?: number;
   modifiedTime?: string;
-  createdTime?: string;
-  webViewLink?: string;
-  parents?: string[];
+  url?: string;
   description?: string;
 }
 
-function getDrive(): drive_v3.Drive {
-  const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  const rawKey = process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY;
+interface AppsScriptResponse {
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
 
-  if (!email || !rawKey) {
+async function callAppsScript(params: Record<string, string>): Promise<unknown> {
+  if (!APPS_SCRIPT_URL) {
     throw new Error(
-      "Google service account credentials are not configured. " +
-        "Set GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY environment variables."
+      "APPS_SCRIPT_URL is not configured. Deploy the Apps Script web app and set its /exec URL as APPS_SCRIPT_URL."
     );
   }
 
-  const privateKey = rawKey.replace(/\\n/g, "\n");
-  const auth = new google.auth.GoogleAuth({
-    credentials: {
-      client_email: email,
-      private_key: privateKey,
-    },
-    scopes: SCOPES,
-  });
-  return google.drive({ version: "v3", auth });
+  const url = new URL(APPS_SCRIPT_URL);
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") {
+      url.searchParams.set(key, value);
+    }
+  }
+
+  const res = await fetch(url.toString());
+  if (!res.ok) {
+    throw new Error(`Apps Script responded with HTTP ${res.status}`);
+  }
+
+  const body = (await res.json()) as AppsScriptResponse;
+  if (!body.ok) {
+    throw new Error(body.error || "Apps Script error");
+  }
+  return body.data;
 }
 
 export interface ListFilesOptions {
   folderId?: string;
-  query?: string;
   pageSize?: number;
 }
 
 export async function listFiles(options: ListFilesOptions = {}): Promise<FileEntry[]> {
-  const drive = getDrive();
-  const folderId = options.folderId || DEFAULT_FOLDER_ID;
-
-  const conditions: string[] = ["trashed = false"];
-  if (folderId) {
-    conditions.push(`'${folderId}' in parents`);
-  }
-  if (options.query) {
-    conditions.push(`(${options.query})`);
-  }
-
-  const res = await drive.files.list({
-    q: conditions.join(" and "),
-    pageSize: options.pageSize ?? 50,
-    fields: FILE_FIELDS,
-    supportsAllDrives: true,
-    includeItemsFromAllDrives: true,
+  const data = await callAppsScript({
+    action: "list",
+    folderId: options.folderId || DEFAULT_FOLDER_ID || "",
+    pageSize: String(options.pageSize ?? 50),
   });
-
-  return (res.data.files || []) as FileEntry[];
+  return (data as FileEntry[]) ?? [];
 }
 
 export async function searchFiles(nameQuery: string, pageSize = 50): Promise<FileEntry[]> {
-  return listFiles({
-    query: `name contains '${nameQuery.replace(/'/g, "\\'")}'`,
-    pageSize,
+  const data = await callAppsScript({
+    action: "search",
+    name: nameQuery,
+    pageSize: String(pageSize),
   });
+  return (data as FileEntry[]) ?? [];
 }
 
-export async function getFile(fileId: string): Promise<drive_v3.Schema$File> {
-  const drive = getDrive();
-  const res = await drive.files.get({
-    fileId,
-    fields:
-      "id, name, mimeType, size, modifiedTime, createdTime, webViewLink, parents, description, owners, webContentLink",
-    supportsAllDrives: true,
-  });
-  return res.data;
+export async function getFile(fileId: string): Promise<FileEntry> {
+  return (await callAppsScript({ action: "get", id: fileId })) as FileEntry;
 }
-
-const TEXT_MIME_PREFIXES = [
-  "text/",
-  "application/json",
-  "application/xml",
-  "application/javascript",
-  "application/x-httpd-php",
-  "application/x-sh",
-  "application/x-yaml",
-  "application/yaml",
-  "application/rtf",
-  "application/csv",
-  "application/x-ndjson",
-  "image/svg+xml",
-];
 
 export interface ReadFileResult {
   name: string;
@@ -111,36 +79,5 @@ export interface ReadFileResult {
 }
 
 export async function readFile(fileId: string): Promise<ReadFileResult> {
-  const drive = getDrive();
-
-  const meta = await drive.files.get({
-    fileId,
-    fields: "name, mimeType, size",
-    supportsAllDrives: true,
-  });
-
-  const mimeType = meta.data.mimeType || "application/octet-stream";
-  const isText = TEXT_MIME_PREFIXES.some((prefix) => mimeType.startsWith(prefix));
-
-  if (!isText) {
-    throw new Error(
-      `File "${meta.data.name}" has binary MIME type "${mimeType}". Use get_file to inspect its metadata instead.`
-    );
-  }
-
-  const res = await drive.files.get(
-    { fileId, alt: "media", supportsAllDrives: true },
-    { responseType: "arraybuffer" }
-  );
-
-  const buffer = Buffer.from(res.data as ArrayBuffer);
-  const MAX_BYTES = 512 * 1024;
-  const truncated = buffer.length > MAX_BYTES;
-
-  return {
-    name: meta.data.name || "",
-    mimeType,
-    content: buffer.subarray(0, MAX_BYTES).toString("utf8"),
-    truncated,
-  };
+  return (await callAppsScript({ action: "read", id: fileId })) as ReadFileResult;
 }

@@ -34,17 +34,12 @@ export function buildServer(): McpServer {
     {
       title: "List Drive files",
       description:
-        "List files and folders in Google Drive that the service account can access. " +
-        "By default lists the configured DRIVE_FOLDER_ID folder.",
+        "List files and folders in Google Drive. By default lists the configured DRIVE_FOLDER_ID folder.",
       inputSchema: {
         folderId: z
           .string()
           .optional()
           .describe("Google Drive folder ID to list (defaults to DRIVE_FOLDER_ID)"),
-        query: z
-          .string()
-          .optional()
-          .describe("Optional Drive query, e.g. \"name contains 'report'\""),
         pageSize: z
           .number()
           .int()
@@ -54,7 +49,7 @@ export function buildServer(): McpServer {
           .describe("Max results to return (default 50)"),
       },
     },
-    async ({ folderId, query, pageSize }) => run(() => listFiles({ folderId, query, pageSize }))
+    async ({ folderId, pageSize }) => run(() => listFiles({ folderId, pageSize }))
   );
 
   server.registerTool(
@@ -105,7 +100,7 @@ export function buildServer(): McpServer {
         const result = await readFile(fileId);
         const header =
           `File: ${result.name}\nMIME type: ${result.mimeType}` +
-          (result.truncated ? "\n(WARNING: content truncated to 512 KB)\n\n" : "\n\n");
+          (result.truncated ? "\n(WARNING: content truncated to 500 KB)\n\n" : "\n\n");
         return header + result.content;
       })
   );
